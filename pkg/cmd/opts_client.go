@@ -53,8 +53,9 @@ func (co *ClientOptions) AddFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().BoolVar(&co.Insecure, "insecure", false, "Disable TLS for gRPC connections (for development)")
 }
 
-// NewClient creates a new Stash client based on the configured options.
-func (co *ClientOptions) NewClient(ctx context.Context, orgID, namespace string) (client.StashClient, func(), error) {
+// clientConfig is the client's configuration with the options applied and
+// its credentials ready.
+func (co *ClientOptions) clientConfig(ctx context.Context, orgID string) (*config.Config, error) {
 	// Load configuration
 	cfg, err := config.LoadConfig()
 	if err != nil {
@@ -78,8 +79,32 @@ func (co *ClientOptions) NewClient(ctx context.Context, orgID, namespace string)
 	// Initialize credentials manager if needed
 	if cfg.UseCredentialsManager {
 		if err := cfg.InitializeCredentialsManager(ctx, orgID); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
+	}
+	return cfg, nil
+}
+
+// Scope reads what the token the client will present says of the store it
+// reaches (client.ParseScope).
+func (co *ClientOptions) Scope(ctx context.Context, orgID string) (*client.Scope, error) {
+	cfg, err := co.clientConfig(ctx, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer cfg.Close() //nolint:errcheck // nothing to release on a read
+	token, err := cfg.GetToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return client.ParseScope(token), nil
+}
+
+// NewClient creates a new Stash client based on the configured options.
+func (co *ClientOptions) NewClient(ctx context.Context, orgID, namespace string) (client.StashClient, func(), error) {
+	cfg, err := co.clientConfig(ctx, orgID)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	// Use REST client if requested
@@ -104,6 +129,15 @@ func (co *ClientOptions) NewClient(ctx context.Context, orgID, namespace string)
 	}
 
 	return grpcClient, cleanup, nil
+}
+
+// OrgIfSet returns the organization ID from options or environment, empty
+// when neither names one.
+func (co *ClientOptions) OrgIfSet() string {
+	if co.Org != "" {
+		return co.Org
+	}
+	return os.Getenv("STASH_ORG")
 }
 
 // GetOrg returns the organization ID from options or environment.

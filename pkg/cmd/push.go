@@ -50,14 +50,15 @@ func splitAttestations(r io.Reader) ([][]byte, error) {
 // PushOptions holds the options for the push command.
 type PushOptions struct {
 	ClientOptions
-	Stdin     bool
-	Namespace string
+	Stdin bool
+	// Namespaces are the namespaces to push to. None is wherever the
+	// token says (pushTargets).
+	Namespaces []string
 }
 
 var defaultPushOptions = PushOptions{
 	ClientOptions: DefaultClientOptions,
 	Stdin:         false,
-	Namespace:     "",
 }
 
 func (o *PushOptions) Validate() error {
@@ -73,7 +74,7 @@ func (o *PushOptions) Config() *command.OptionsSetConfig {
 func (o *PushOptions) AddFlags(cmd *cobra.Command) {
 	o.ClientOptions.AddFlags(cmd)
 	cmd.Flags().BoolVar(&o.Stdin, "stdin", false, "Read attestation from stdin")
-	cmd.Flags().StringVarP(&o.Namespace, "namespace", "n", "", "Namespace for attestations (default: empty)")
+	cmd.Flags().StringArrayVarP(&o.Namespaces, "namespace", "n", nil, "Namespace to push to; repeat it for several (default: the one the token reaches, or the default namespace)")
 }
 
 // AddPush adds the push command to the parent.
@@ -89,9 +90,19 @@ Each file may hold a single attestation or several, one per line in JSON Lines
 format; every attestation in every file is uploaded. Inputs larger than the
 server's per-request limit are uploaded in batches.
 
+Where it goes: the namespaces named with --namespace, which a token that
+names the namespaces it reaches must name too. With none named, a token that
+reaches one namespace pushes there; one that reaches several pushes to the
+default namespace if it is among them, and otherwise asks which; any other
+token pushes to the default namespace. The organization is the one the token
+reaches when --org is not given.
+
 Examples:
   # Push from files
   stash push attestation1.json attestation2.json
+
+  # Push to two namespaces
+  stash push --namespace project:widgets --namespace project:gadgets attestation.json
 
   # Push every attestation in a JSON Lines file
   stash push attestations.jsonl
@@ -103,14 +114,19 @@ Examples:
 			return opts.Validate()
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Get organization ID
-			orgID, err := opts.GetOrg()
+			// Where to: what was asked for, held against what the token
+			// reaches.
+			scope, err := opts.Scope(cmd.Context(), opts.OrgIfSet())
+			if err != nil {
+				return fmt.Errorf("reading the token: %w", err)
+			}
+			orgID, namespaces, err := pushTargets(scope, opts.OrgIfSet(), opts.Namespaces)
 			if err != nil {
 				return err
 			}
 
 			// Get client
-			c, cleanup, err := opts.NewClient(cmd.Context(), orgID, opts.Namespace)
+			c, cleanup, err := opts.NewClient(cmd.Context(), orgID, "")
 			if err != nil {
 				return fmt.Errorf("creating client: %w", err)
 			}
@@ -153,15 +169,22 @@ Examples:
 			// Push attestations. A jsonl file can hold more than the server
 			// accepts per request, so upload in batches and collect the
 			// results as though it had been one call.
-			fmt.Printf("Pushing %d attestation(s) to org %s namespace %q...\n", len(attestations), orgID, opts.Namespace)
-
 			var results []*client.UploadResult
-			for batch := range slices.Chunk(attestations, maxPushBatch) {
-				r, err := c.UploadAttestations(cmd.Context(), orgID, opts.Namespace, batch)
-				if err != nil {
-					return fmt.Errorf("pushing attestations: %w", err)
+			for _, namespace := range namespaces {
+				fmt.Printf("Pushing %d attestation(s) to org %s namespace %q...\n", len(attestations), orgID, namespace)
+				// The default namespace goes to the server unnamed, as it
+				// always has.
+				stored := namespace
+				if stored == client.DefaultNamespace {
+					stored = ""
 				}
-				results = append(results, r...)
+				for batch := range slices.Chunk(attestations, maxPushBatch) {
+					r, err := c.UploadAttestations(cmd.Context(), orgID, stored, batch)
+					if err != nil {
+						return fmt.Errorf("pushing attestations to %q: %w", namespace, err)
+					}
+					results = append(results, r...)
+				}
 			}
 
 			// Print results
@@ -181,6 +204,11 @@ Examples:
 
 			fmt.Printf("\nSuccessfully pushed %d of %d attestation(s)\n", successCount, len(results))
 
+			// The store answers per attestation: one it refused is a push
+			// that failed, which a pipeline has to see.
+			if successCount < len(results) {
+				return fmt.Errorf("%d of %d attestation(s) were not stored", len(results)-successCount, len(results))
+			}
 			return nil
 		},
 	}
