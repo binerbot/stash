@@ -31,6 +31,12 @@ type Config struct {
 	// If false, uses static token from Token field.
 	UseCredentialsManager bool
 
+	// Identity pins the identity the client exchanges from:
+	// credentials.IdentityUser or credentials.IdentityWorkload. Empty leaves
+	// the choice to credentials.ResolveSubject (CARABINER_IDENTITY, then
+	// the stored identity if there is one, then the workload's own).
+	Identity string
+
 	// tokenSource is the service token source for automatic token exchange (internal).
 	tokenSource credentials.TokenSource
 }
@@ -143,6 +149,10 @@ func (r *renewingIdentitySource) Token(ctx context.Context) (string, error) {
 // InitializeCredentialsManager initializes the service token source for this config.
 // The token source will exchange the Carabiner identity token for a Stash-specific token.
 // It extracts the orgs from the identity token and requests resource claims for all of them.
+//
+// A workload with no stored identity (a pipeline's job, a build's service
+// account; credentials.ResolveSubject) exchanges its own token instead, in
+// one hop, and is answered as the account it is bound to.
 func (c *Config) InitializeCredentialsManager(ctx context.Context, orgID string) error {
 	if !c.UseCredentialsManager {
 		return nil // Using static token, no token source needed
@@ -150,6 +160,14 @@ func (c *Config) InitializeCredentialsManager(ctx context.Context, orgID string)
 
 	if c.tokenSource != nil {
 		return nil // Already initialized
+	}
+
+	subject, err := credentials.ResolveSubject(ctx, c.AuthServer, c.Identity)
+	if err != nil {
+		return fmt.Errorf("choosing the identity to exchange: %w", err)
+	}
+	if subject.Workload() {
+		return c.initializeWorkload(subject)
 	}
 
 	// Load the identity token to extract orgs
@@ -205,6 +223,29 @@ func (c *Config) InitializeCredentialsManager(ctx context.Context, orgID string)
 		return fmt.Errorf("creating service token source: %w", err)
 	}
 
+	c.tokenSource = source
+	return nil
+}
+
+// initializeWorkload makes the token source of a workload: its own token
+// exchanged for one of this stash. It names no resource and no scope: the
+// token is not a Carabiner identity and says nothing of organizations, and
+// the account's binding is what bounds the answer. The exchanged token is
+// kept in memory alone: it is the account's, not this home's session.
+func (c *Config) initializeWorkload(subject *credentials.Subject) error {
+	audience, err := audienceFromBaseURL(c.BaseURL)
+	if err != nil {
+		return fmt.Errorf("deriving token audience from stash server URL: %w", err)
+	}
+	source, err := credentials.NewServiceTokenSource(
+		&exchange.ExchangeRequest{Audience: []string{audience}},
+		c.AuthServer,
+		credentials.WithServiceRefreshBuffer(0.1),
+		credentials.WithServiceIdentitySource(subject.Source),
+	)
+	if err != nil {
+		return fmt.Errorf("creating service token source: %w", err)
+	}
 	c.tokenSource = source
 	return nil
 }
