@@ -1,15 +1,15 @@
 module github.com/carabiner-dev/stash
 
-go 1.27
+go 1.26.0
 
 require (
 	github.com/carabiner-dev/command v0.3.5
-	github.com/carabiner-dev/deadrop v0.0.0-20261226210533-fcfed47e0784
+	github.com/carabiner-dev/deadrop v0.0.0-20261229003506-d28be1e1bb2d
 	github.com/carabiner-dev/termtable v1.1.3
 	github.com/policylabs/attestation v0.3.1
 	github.com/policylabs/collector v0.5.1
 	github.com/policylabs/signer v0.8.1
-	github.com/sigstore/sigstore v1.11.4
+	github.com/sigstore/sigstore v1.10.11
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/sync v0.25.0
@@ -20,7 +20,6 @@ require (
 require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2 // indirect
 	dario.cat/mergo v1.0.2 // indirect
-	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/CycloneDX/cyclonedx-go v0.12.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/ProtonMail/go-crypto v1.5.2 // indirect
